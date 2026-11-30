@@ -1,6 +1,6 @@
 // Keeps Wander opening offline. App files: network first, then the saved copy.
 // Trip data is saved by the app itself, so trips still open with no signal (view only).
-const CACHE = "wander-v2";
+const CACHE = "wander-v3";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "config.js", "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

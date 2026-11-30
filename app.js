@@ -434,8 +434,8 @@ function drawPlan() {
   const card = it => {
     const meta = tagHtml(it.status) + (it.price != null ? `<span class="price">${money(it.price, it.price_cur)}</span>` : "") + (it.map_url ? `<span class="map" data-map="${esc(it.map_url)}">${I.pin}Map</span>` : "");
     return `<div class="tl-card ${it.done ? "done" : ""} st-${it.status}">
-      <button class="tick" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}"><span>${I.check}</span></button>
       <button class="tl-body" data-item="${it.id}"><span class="tl-time">${esc(t12(it.time))}</span><b>${esc(it.title)}</b>${it.note ? `<p>${esc(it.note)}</p>` : ""}${meta ? `<span class="chips">${meta}</span>` : ""}</button>
+      <button class="tick" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}" aria-pressed="${!!it.done}">${I.check}</button>
     </div>`;
   };
   const rows = [];
@@ -448,7 +448,7 @@ function drawPlan() {
   return `<div class="page-title"><span class="kicker">${esc(t.title)} · Day ${S.day + 1}${offNote()}</span><h1>${WDs[dd.getDay()]}, ${dd.getDate()} ${MON[dd.getMonth()]}</h1></div>
     <div class="pad"><div class="pills" id="pills">${days.map((x, i) => `<button data-pick="${i}" class="${i === S.day ? "on" : ""}">Day ${i + 1}</button>`).join("")}</div>
     <div class="section" style="margin-top:16px"><span class="eyebrow">Anytime today</span>
-      <div class="any">${anytime.map(it => `<div class="any-chip ${it.done ? "done" : ""}"><button class="tick sm" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}"><span>${I.check}</span></button><button class="any-t" data-item="${it.id}">${esc(it.title)}</button></div>`).join("")}
+      <div class="any">${anytime.map(it => `<div class="any-chip ${it.done ? "done" : ""}"><button class="any-t" data-item="${it.id}">${esc(it.title)}</button><button class="tick sm" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}" aria-pressed="${!!it.done}">${I.check}</button></div>`).join("")}
       ${editable() ? `<button class="any-add" data-slot="">+ Add</button>` : ""}${!anytime.length && !editable() ? `<span class="muted" style="font-size:13px">Nothing</span>` : ""}</div></div>
     ${editable() ? `<p class="hint" style="margin:14px 0 0">Tap any time to add a plan there.</p>` : ""}
     <div class="timeline">${rows.join("")}</div></div>`;
