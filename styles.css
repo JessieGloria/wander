@@ -297,3 +297,11 @@ svg { display: block; }
 .padd-ok { background: var(--ink); color: var(--bg); }
 .padd-x { background: transparent; color: var(--muted); width: 30px; }
 .padd-ok svg { width: 18px; height: 18px; } .padd-x svg { width: 14px; height: 14px; }
+
+.fly-home { display: flex; align-items: center; gap: 8px; margin-top: 18px; padding: 12px 14px; border-radius: 16px; background: var(--theme-soft); color: var(--theme-ink); font-size: 12px; }
+.fly-home svg { width: 16px; height: 16px; color: var(--theme-strong); flex: none; transform: rotate(90deg); }
+.fly-home.land { margin-top: 16px; margin-bottom: -2px; }
+.fly-home.land svg { transform: rotate(90deg); }
+.fly-txt { display: flex; flex-direction: column; gap: 1px; }
+.fly-txt b { font-size: 12px; font-weight: 500; }
+.fly-txt span { font-size: 11px; color: var(--theme-mid); }

@@ -447,11 +447,34 @@ function drawPlan() {
     if (!list.length && !editable()) return "";
     return `<div class="section" style="margin-top:18px"><span class="eyebrow">${name}</span><div class="plist">${list.map(row).join("")}${addRow}</div></div>`;
   };
-  const body = PARTS.map(section).join("");
+  // Last day: only the parts of the day before the flight home, then the flight itself.
+  const home = homeFlight(t, S.data.flights, days, day);
+  const PSTART = { morning: 0, afternoon: 12, night: 17 };
+  // First day: start with the flight you land on, and skip parts of the day before landing.
+  const land = landFlight(t, S.data.flights, days, day);
+  const PEND = { morning: 12, afternoon: 17, night: 24 };
+  const has = k => items.some(i => (i.part === "evening" ? "night" : i.part) === k);
+  const shown = PARTS.filter(([k]) => has(k) || ((!home || PSTART[k] < parseInt(home.dep_time, 10) + (home.dep_time.slice(3) > "00" ? 1 : 0)) && (!land || PEND[k] > parseInt(land.arr_time, 10))));
+  const body = (land ? flyLine(land, "Flight in", "land") : "") + shown.map(section).join("") + (home ? flyLine(home, "Flight home", "") : "");
   const dd = parse(day);
   return `<div class="page-title"><span class="kicker">${esc(t.title)} · Day ${S.day + 1}${offNote()}</span><h1>${WDs[dd.getDay()]}, ${dd.getDate()} ${MON[dd.getMonth()]}</h1></div>
     <div class="pad"><div class="pills" id="pills">${days.map((x, i) => `<button data-pick="${i}" class="${i === S.day ? "on" : ""}">Day ${i + 1}</button>`).join("")}</div>
     ${body || `<div class="section"><div class="empty">Nothing planned for this day.</div></div>`}</div>`;
+}
+// e.g. "Flight in · AK 238" / "BKI 11:55 PM → ICN 6:30 AM (+1 day)"
+function flyLine(f, label, cls) {
+  const extra = f.dep_date && f.arr_date && f.arr_date > f.dep_date ? ` (+${diff(f.dep_date, f.arr_date)} day)` : "";
+  const route = `${esc(f.from_code || "")} ${esc(t12(f.dep_time))} → ${esc(f.to_code || "")} ${esc(t12(f.arr_time))}${extra}`;
+  return `<div class="fly-home ${cls}">${I.plane}<span class="fly-txt"><b>${esc(label)}${f.flight_no ? ` · ${esc(f.flight_no)}` : ""}</b><span>${route}</span></span></div>`;
+}
+function landFlight(t, flights, days, day) {
+  if (day !== days[0]) return null;
+  return [...(flights || [])].filter(x => x.arr_date === day && x.arr_time).sort((a, b) => a.arr_time.localeCompare(b.arr_time))[0] || null;
+}
+function homeFlight(t, flights, days, day) {
+  if (day !== days[days.length - 1] || days.length < 2) return null;
+  const f = [...(flights || [])].filter(x => x.dep_date === day && x.dep_time).sort((a, b) => b.dep_time.localeCompare(a.dep_time))[0];
+  return f || null;
 }
 async function addInline(form) {
   const part = form.dataset.addform, title = form.elements.title.value.trim(), time = form.elements.time.value || null;
@@ -463,6 +486,7 @@ async function addInline(form) {
     const saved = await db.add("wander_items", { ...row, trip_id: S.trip.id });
     S.data.items.push(saved); cacheTrip();
     S.adding = part; drawTrip(); focusAdd();
+    if (row.part !== part) toast(`Added to ${PARTS.find(p => p[0] === row.part)[1]} · ${t12(time)}`);
   } catch (e) { btn.disabled = false; fail(e); }
 }
 const focusAdd = () => { const i = document.querySelector(".padd-in"); if (i) i.focus(); };
