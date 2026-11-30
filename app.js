@@ -30,6 +30,13 @@ const range = (a, b) => {
 };
 const nights = t => (t.start_date && t.end_date) ? diff(t.start_date, t.end_date) : 0;
 const tripDays = t => { if (!t.start_date) return []; const n = Math.max(0, nights(t)); return Array.from({ length: n + 1 }, (_, i) => addDays(t.start_date, i)); };
+// Plan days start on the day you land: an overnight first flight moves Day 1 to the arrival date.
+function planDays(t, flights) {
+  const days = tripDays(t); if (!days.length) return days;
+  const first = [...(flights || [])].filter(f => f.dep_date).sort((a, b) => (a.dep_date + (a.dep_time || "")).localeCompare(b.dep_date + (b.dep_time || "")))[0];
+  if (first && first.arr_date && first.dep_date <= t.start_date && first.arr_date > t.start_date) return days.filter(d => d >= first.arr_date);
+  return days;
+}
 const num = v => { const n = parseFloat(String(v ?? "").replace(/,/g, "")); return isFinite(n) ? n : null; };
 const fmtN = (n, dp = 0) => Number(n || 0).toLocaleString("en-MY", { minimumFractionDigits: dp, maximumFractionDigits: dp });
 const rm = n => `RM ${fmtN(n, Math.abs(n) < 100 && n % 1 ? 2 : 0)}`;
@@ -378,9 +385,9 @@ function flightHtml(f) {
   </button>`;
 }
 function drawOverview() {
-  const t = S.trip, d = S.data, c = countdown(t), days = tripDays(t);
+  const t = S.trip, d = S.data, c = countdown(t), days = planDays(t, d.flights);
   const cityOf = day => { const st = d.stays.find(s => s.check_in && s.check_out && day >= s.check_in && day < s.check_out); return st?.city || ""; };
-  const dayLabel = (day, i) => i === 0 && days.length > 1 ? (cityOf(day) || "Arrive") : i === days.length - 1 && days.length > 1 ? "Home" : (cityOf(day) || `Day ${i + 1}`);
+  const dayLabel = (day, i) => i === days.length - 1 && days.length > 1 && !cityOf(day) ? "Home" : (cityOf(day) || `Day ${i + 1}`);
   const rem = (t.reminders || "").split("\n").map(s => s.trim()).filter(Boolean);
   return `<div class="hero">
       <span class="art">${art(t)}</span>
@@ -412,53 +419,72 @@ function drawOverview() {
     </div>`;
 }
 const offNote = () => S.offline && !S.viewer ? ` · offline` : "";
+const t12 = s => { if (!s) return ""; let [h, m] = s.split(":").map(Number); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}:${pad(m || 0)} ${ap}`; };
+const hourLabel = h => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+const money = (n, cur) => cur === "RM" ? rm(n) : fx(n, S.trip);
 function drawPlan() {
-  const t = S.trip, days = tripDays(t);
+  const t = S.trip, days = planDays(t, S.data.flights);
   if (!days.length) return `<div class="page-title"><span class="kicker">${esc(t.title)}</span><h1>Plan</h1></div><div class="pad section"><div class="empty">Add your trip dates first (Trip tab → edit) to plan each day.</div></div>`;
   if (S.day == null) { const ti = days.indexOf(today()); S.day = ti >= 0 ? ti : 0; }
   S.day = Math.min(S.day, days.length - 1);
   const day = days[S.day], items = S.data.items.filter(i => i.day === day);
-  const part = (key, name, icon, cls) => {
-    const list = items.filter(i => i.part === key);
-    return `<div class="section" style="margin-top:18px"><div class="part-head"><span class="dot ${cls}">${icon}</span><span class="eyebrow" style="font-size:12px">${name}</span></div>
-      ${list.length ? list.map(it => `<button class="card tap item" data-item="${it.id}" style="padding:14px 16px;display:flex">
-        <span class="t">${esc(it.time || "")}</span>
-        <span class="body"><b>${esc(it.title)}</b>${it.note ? `<p>${esc(it.note)}</p>` : ""}
-          ${(it.status !== "none" || it.price != null || it.map_url) ? `<span class="chips">${tagHtml(it.status)}${it.price != null ? `<span class="price">${priceText(it.price, it.price_cur)}</span>` : ""}${it.map_url ? `<span class="map" data-map="${esc(it.map_url)}">${I.pin}Map</span>` : ""}</span>` : ""}
-        </span></button>`).join("") : `<div class="empty">Nothing planned${editable() ? " yet" : ""}.</div>`}</div>`;
+  const anytime = items.filter(i => !i.time), timed = items.filter(i => i.time);
+  const hrs = timed.map(i => parseInt(i.time, 10));
+  const from = Math.min(6, ...hrs), to = 23;
+  const card = it => {
+    const meta = tagHtml(it.status) + (it.price != null ? `<span class="price">${money(it.price, it.price_cur)}</span>` : "") + (it.map_url ? `<span class="map" data-map="${esc(it.map_url)}">${I.pin}Map</span>` : "");
+    return `<div class="tl-card ${it.done ? "done" : ""} st-${it.status}">
+      <button class="tick" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}"><span>${I.check}</span></button>
+      <button class="tl-body" data-item="${it.id}"><span class="tl-time">${esc(t12(it.time))}</span><b>${esc(it.title)}</b>${it.note ? `<p>${esc(it.note)}</p>` : ""}${meta ? `<span class="chips">${meta}</span>` : ""}</button>
+    </div>`;
   };
+  const rows = [];
+  for (let h = from; h <= to; h++) {
+    const list = timed.filter(i => parseInt(i.time, 10) === h);
+    rows.push(`<div class="tl-row"><button class="tl-hour" data-slot="${pad(h)}:00" ${editable() ? "" : "disabled"}>${hourLabel(h)}</button>
+      <div class="tl-col">${list.map(card).join("")}${!list.length && editable() ? `<button class="tl-slot" data-slot="${pad(h)}:00" aria-label="Add a plan at ${hourLabel(h)}"><span>+ ${hourLabel(h)}</span></button>` : ""}</div></div>`);
+  }
   const dd = parse(day);
   return `<div class="page-title"><span class="kicker">${esc(t.title)} · Day ${S.day + 1}${offNote()}</span><h1>${WDs[dd.getDay()]}, ${dd.getDate()} ${MON[dd.getMonth()]}</h1></div>
     <div class="pad"><div class="pills" id="pills">${days.map((x, i) => `<button data-pick="${i}" class="${i === S.day ? "on" : ""}">Day ${i + 1}</button>`).join("")}</div>
-    ${part("morning", "Morning", I.sun, "m")}${part("evening", "Evening", I.moon, "e")}</div>
-    ${editable() ? `<button class="fab" id="addItem" aria-label="Add to this day">${I.plus}</button>` : ""}`;
+    <div class="section" style="margin-top:16px"><span class="eyebrow">Anytime today</span>
+      <div class="any">${anytime.map(it => `<div class="any-chip ${it.done ? "done" : ""}"><button class="tick sm" data-done="${it.id}" aria-label="${it.done ? "Mark not done" : "Mark done"}: ${esc(it.title)}"><span>${I.check}</span></button><button class="any-t" data-item="${it.id}">${esc(it.title)}</button></div>`).join("")}
+      ${editable() ? `<button class="any-add" data-slot="">+ Add</button>` : ""}${!anytime.length && !editable() ? `<span class="muted" style="font-size:13px">Nothing</span>` : ""}</div></div>
+    ${editable() ? `<p class="hint" style="margin:14px 0 0">Tap any time to add a plan there.</p>` : ""}
+    <div class="timeline">${rows.join("")}</div></div>`;
 }
-function priceText(p, cur) {
-  const t = S.trip, rate = Number(t.rate) || 1;
-  return cur === "RM" ? `${rm(p)} · ${fx(p * rate, t)}` : `${fx(p, t)} · ${rm(p / rate)}`;
+function sums(list) {
+  const o = { RM: 0, FX: 0, tbc: 0 };
+  list.forEach(b => { if (b.amount == null) o.tbc++; else o[b.cur === "RM" ? "RM" : "FX"] += Number(b.amount); });
+  return o;
 }
-const inRM = b => b.cur === "RM" ? Number(b.amount) : Number(b.amount) / (Number(S.trip.rate) || 1);
+function sumText(o, zero = "RM 0") {
+  const parts = [];
+  if (o.RM) parts.push(rm(Math.round(o.RM * 100) / 100));
+  if (o.FX) parts.push(fx(Math.round(o.FX), S.trip));
+  return parts.length ? parts.join(" + ") : zero;
+}
+const roughRM = o => o.RM + o.FX / (Number(S.trip.rate) || 1);
 function drawBudget() {
   const t = S.trip, rate = Number(t.rate) || 1, all = S.data.budget;
-  const total = all.reduce((a, b) => a + inRM(b), 0), paid = all.filter(b => b.paid).reduce((a, b) => a + inRM(b), 0);
+  const tot = sums(all), paid = sums(all.filter(b => b.paid)), due = sums(all.filter(b => !b.paid));
   const list = all.filter(b => S.filter === "all" || (S.filter === "paid" ? b.paid : !b.paid));
-  const pct = total ? Math.round(paid / total * 100) : 0;
+  const pct = roughRM(tot) ? Math.round(roughRM(paid) / roughRM(tot) * 100) : 0;
+  const tbc = n => n ? ` · ${n} TBC` : "";
   return `<div class="page-title"><span class="kicker">${esc(t.title)}${offNote()}</span><h1>Budget</h1></div>
     <div class="pad" style="margin-top:14px">
       <div class="sum">
-        <div class="sum-head"><span class="eyebrow">Per person</span><button class="rate-btn" id="rate" ${editable() ? "" : "disabled"}>RM 1 = ${esc(t.cur_symbol)}${fmtN(rate, rate < 10 ? 2 : 0)}${editable() ? " · Edit" : ""}</button></div>
-        <div><div class="total">${rm(Math.round(total))}</div><div class="fx">${fx(Math.round(total * rate), t)}</div></div>
+        <div class="sum-head"><span class="eyebrow">Per person</span><button class="rate-btn" id="rate" ${editable() ? "" : "disabled"}>RM 1 = ${esc(t.cur_symbol)}${fmtN(rate, rate < 10 ? 2 : rate % 1 ? 2 : 0)}${editable() ? " · Edit" : ""}</button></div>
+        <div><div class="total">${sumText(tot)}</div>${tot.RM && tot.FX ? `<div class="fx">≈ ${rm(Math.round(roughRM(tot)))} altogether</div>` : ""}</div>
         <div class="bar"><i style="width:${pct}%"></i></div>
-        <div class="sum-foot"><span>Paid ${rm(Math.round(paid))}</span><span>To pay ${rm(Math.round(total - paid))}</span></div>
+        <div class="sum-foot"><span>Paid ${sumText(paid)}</span><span>To pay ${sumText(due)}${tbc(due.tbc)}</span></div>
       </div>
       <div class="filters">${[["all", "All"], ["paid", "Paid"], ["due", "To pay"]].map(([k, l]) => `<button data-filter="${k}" class="${S.filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <div class="stack" style="margin-top:14px;gap:8px">
-        ${list.length ? list.map(b => {
-          const other = b.cur === "RM" ? fx(b.amount * rate, t) : `${fx(b.amount, t)}`;
-          return `<button class="card tap brow" data-budget="${b.id}" style="display:flex">
-            <span class="grow"><b>${esc(b.name)}</b><span>${esc([b.note, other].filter(Boolean).join(" · "))}</span></span>
-            <span class="amt"><b>${rm(inRM(b))}</b><span class="tag ${b.paid ? "paid" : "due"}">${b.paid ? "Paid" : "To pay"}</span></span></button>`;
-        }).join("") : `<div class="empty">${all.length ? "Nothing here." : "No costs yet. Add flights, stays, tickets and cash."}</div>`}
+        ${list.length ? list.map(b => `<button class="card tap brow" data-budget="${b.id}" style="display:flex">
+            <span class="grow"><b>${esc(b.name)}</b>${b.note ? `<span>${esc(b.note)}</span>` : ""}</span>
+            <span class="amt"><b class="${b.amount == null ? "tbc" : ""}">${b.amount == null ? "Amount TBC" : money(b.amount, b.cur)}</b><span class="tag ${b.paid ? "paid" : "due"}">${b.paid ? "Paid" : "To pay"}</span></span></button>`).join("")
+          : `<div class="empty">${all.length ? "Nothing here." : "No costs yet. Add flights, stays, tickets and cash."}</div>`}
       </div>
     </div>
     ${editable() ? `<button class="fab" id="addBudget" aria-label="Add cost">${I.plus}</button>` : ""}`;
@@ -491,6 +517,10 @@ function bindTrip() {
     if (dayA) { S.day = +dayA.dataset.day; return; }
     const f = e.target.closest("[data-filter]");
     if (f) { S.filter = f.dataset.filter; drawTrip(); return; }
+    const dn = e.target.closest("[data-done]");
+    if (dn) { if (!blockOffline()) toggleDone(dn.dataset.done); return; }
+    const slot = e.target.closest("[data-slot]");
+    if (slot) { if (!blockOffline()) quickAdd(slot.dataset.slot); return; }
     const tick = e.target.closest("[data-tick]");
     if (tick) { if (!blockOffline()) toggleCheck(tick.dataset.tick); return; }
     const map = { flight: flightForm, stay: stayForm, item: itemForm, budget: budgetForm, label: checkForm };
@@ -505,10 +535,31 @@ function bindTrip() {
   on("addFlight", () => flightForm(null));
   on("addStay", () => stayForm(null));
   on("editRem", remindersForm);
-  on("addItem", () => itemForm(null));
   on("addBudget", () => budgetForm(null));
   on("rate", rateForm);
   on("addCheck", () => checkForm(null));
+}
+async function toggleDone(id) {
+  const it = S.data.items.find(x => x.id === id); if (!it) return;
+  it.done = !it.done; drawTrip();
+  try { await db.set("wander_items", id, { done: it.done }); cacheTrip(); }
+  catch (e) { it.done = !it.done; drawTrip(); fail(e); }
+}
+const partOf = time => time && parseInt(time, 10) >= 15 ? "evening" : "morning";
+function quickAdd(time) {
+  const days = planDays(S.trip, S.data.flights), day = days[S.day || 0];
+  openSheet({
+    title: time ? `Add at ${t12(time)}` : "Add for anytime today",
+    body: `${field("What", "title", "", "text", 'placeholder="e.g. Gyeongbokgung Palace" enterkeyhint="done"')}
+      <p class="hint">${time ? "The time is filled in from the slot you tapped." : "For things without a set time."} Notes, booking, price and map are under More.</p>`,
+    moreText: "More",
+    onMore: f => itemForm(null, { title: F(f, "title"), time: time || null, day }),
+    onSave: async f => {
+      const title = F(f, "title"); if (!need(title, "Type what you're doing")) return false;
+      await saveRow("items", "wander_items", null, { title, day, time: time || null, part: partOf(time), status: "none", price_cur: "FX" });
+    },
+    bind: w => setTimeout(() => $("#f_title", w)?.focus(), 60)
+  });
 }
 async function toggleCheck(id) {
   const c = S.data.checks.find(x => x.id === id); if (!c) return;
@@ -533,7 +584,7 @@ async function hideRow(key, table, id) { await db.hide(table, id); removeLocal(k
 
 /* ---------- sheet (full-page form, Save at the bottom) ---------- */
 let sheetOpen = null;
-function openSheet({ title, body, saveText = "Save", onSave, onDelete, deleteText = "Delete", bind }) {
+function openSheet({ title, body, saveText = "Save", onSave, onDelete, deleteText = "Delete", bind, moreText, onMore }) {
   closeSheet(true);
   const w = document.createElement("div");
   w.className = "sheet-wrap";
@@ -541,7 +592,7 @@ function openSheet({ title, body, saveText = "Save", onSave, onDelete, deleteTex
     <div class="grabber"></div>
     <div class="sheet-top"><h3>${esc(title)}</h3><button class="circle-btn" data-close aria-label="Close">${I.x}</button></div>
     <form class="sheet-body" novalidate>${body}</form>
-    <div class="sheet-foot">${onSave ? `<button class="big-btn" data-save>${esc(saveText)}</button>` : ""}${onDelete ? `<button class="del-btn" data-del>${esc(deleteText)}</button>` : ""}</div>
+    <div class="sheet-foot">${onMore ? `<div class="foot-row"><button class="big-btn ghost" data-more>${esc(moreText || "More")}</button><button class="big-btn" data-save>${esc(saveText)}</button></div>` : onSave ? `<button class="big-btn" data-save>${esc(saveText)}</button>` : ""}${onDelete ? `<button class="del-btn" data-del>${esc(deleteText)}</button>` : ""}</div>
   </div>`;
   document.body.appendChild(w);
   sheetOpen = w;
@@ -555,6 +606,7 @@ function openSheet({ title, body, saveText = "Save", onSave, onDelete, deleteTex
     try { const ok = await fn(form); if (ok !== false) closeSheet(); } catch (e) { fail(e); } finally { btn.disabled = false; }
   };
   const sb = $("[data-save]", w); if (sb) sb.onclick = () => busy(sb, onSave);
+  const mb = $("[data-more]", w); if (mb) mb.onclick = () => { const vals = form; onMore(vals); };
   const db_ = $("[data-del]", w);
   if (db_) db_.onclick = () => {
     if (db_.dataset.sure) return busy(db_, onDelete);
@@ -678,22 +730,23 @@ function stayForm(id) {
     onDelete: id ? () => hideRow("stays", "wander_stays", id) : null
   });
 }
-function itemForm(id) {
-  const days = tripDays(S.trip);
-  const x = id ? S.data.items.find(i => i.id === id) : { day: days[S.day || 0], part: "morning", status: "none", price_cur: "FX" };
+function itemForm(id, preset) {
+  const days = planDays(S.trip, S.data.flights);
+  const x = id ? S.data.items.find(i => i.id === id) : { day: days[S.day || 0], status: "none", price_cur: "FX", ...(preset || {}) };
   if (!x) return;
   const dayOpts = days.map((d, i) => `<option value="${d}" ${d === x.day ? "selected" : ""}>Day ${i + 1} · ${fmtD(d)}</option>`).join("") + (x.day && !days.includes(x.day) ? `<option value="${x.day}" selected>${fmtD(x.day)}</option>` : "");
   openSheet({
     title: id ? "Edit plan" : "Add to the day",
     body: `${field("What", "title", x.title, "text", 'placeholder="e.g. Gyeongbokgung Palace"')}
       <div class="two"><div class="field"><label for="f_day">Day</label><select id="f_day" name="day">${dayOpts}</select></div>${field("Time", "time", x.time, "time")}</div>
-      ${seg("Part of day", "part", [["morning", "Morning"], ["evening", "Evening"]], x.part)}
+      <p class="hint" style="margin-top:-4px">Leave the time empty for “Anytime today”.</p>
       ${area("Notes", "note", x.note, "Tips, how to get there…")}
       ${seg("Booking", "status", [["none", "None"], ["booked", "Booked"], ["pay", "Pay at place"]], x.status)}
-      <div class="two">${field("Price", "price", x.price, "text", 'inputmode="decimal" placeholder="Optional"')}<div class="field"><span class="lab">In</span><div class="seg" data-name="cur" data-value="${x.price_cur}"><button type="button" data-v="FX" class="${x.price_cur === "FX" ? "on" : ""}">${esc(S.trip.cur_symbol)}</button><button type="button" data-v="RM" class="${x.price_cur === "RM" ? "on" : ""}">RM</button></div></div></div>
+      <div class="two">${field("Price", "price", x.price, "text", 'inputmode="decimal" placeholder="Optional"')}<div class="field"><span class="lab">Paid in</span><div class="seg" data-name="cur" data-value="${x.price_cur}"><button type="button" data-v="FX" class="${x.price_cur === "FX" ? "on" : ""}">${esc(S.trip.cur_symbol)}</button><button type="button" data-v="RM" class="${x.price_cur === "RM" ? "on" : ""}">RM</button></div></div></div>
       ${field("Map link", "map", x.map_url, "url", 'placeholder="Paste a Google / Naver Maps link"')}`,
     onSave: async f => {
-      const row = { title: F(f, "title"), day: F(f, "day"), time: F(f, "time") || null, part: segVal(f, "part") || "morning", note: F(f, "note") || null,
+      const time = F(f, "time") || null;
+      const row = { title: F(f, "title"), day: F(f, "day"), time, part: partOf(time), note: F(f, "note") || null,
         status: segVal(f, "status") || "none", price: num(F(f, "price")), price_cur: segVal(f, "cur") || "FX", map_url: F(f, "map") || null };
       if (!need(row.title, "Add what you're doing")) return false;
       await saveRow("items", "wander_items", id && x, row);
@@ -708,12 +761,13 @@ function budgetForm(id) {
   openSheet({
     title: id ? "Edit cost" : "Add cost",
     body: `${field("What", "name", x.name, "text", 'placeholder="e.g. Flight KK ⇄ Seoul"')}
-      <div class="two">${field("Amount per person", "amt", x.amount, "text", 'inputmode="decimal"')}<div class="field"><span class="lab">In</span><div class="seg" data-name="cur" data-value="${x.cur}"><button type="button" data-v="RM" class="${x.cur === "RM" ? "on" : ""}">RM</button><button type="button" data-v="FX" class="${x.cur === "FX" ? "on" : ""}">${esc(S.trip.cur_symbol)}</button></div></div></div>
+      <div class="two">${field("Amount per person", "amt", x.amount, "text", 'inputmode="decimal" placeholder="Not sure yet"')}<div class="field"><span class="lab">Paid in</span><div class="seg" data-name="cur" data-value="${x.cur}"><button type="button" data-v="RM" class="${x.cur === "RM" ? "on" : ""}">RM</button><button type="button" data-v="FX" class="${x.cur === "FX" ? "on" : ""}">${esc(S.trip.cur_symbol)}</button></div></div></div>
+      <p class="hint" style="margin-top:-4px">No amount yet? Leave it empty and it shows as Amount TBC.</p>
       ${seg("Status", "paid", [["no", "To pay"], ["yes", "Paid"]], x.paid ? "yes" : "no")}
       ${field("Note", "note", x.note, "text", 'placeholder="e.g. AirAsia, 2 nights"')}`,
     onSave: async f => {
       const amount = num(F(f, "amt")), name = F(f, "name");
-      if (!need(name, "Add what it's for") || !need(amount != null, "Add the amount")) return false;
+      if (!need(name, "Add what it's for")) return false;
       const row = { name, amount, cur: segVal(f, "cur") || "RM", paid: segVal(f, "paid") === "yes", note: F(f, "note") || null };
       if (!id) row.sort = x.sort;
       await saveRow("budget", "wander_budget", id && x, row);
