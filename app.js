@@ -59,6 +59,7 @@ const I = {
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/></svg>',
+  pdf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9.5 15.5 12 18l2.5-2.5"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
   navTrip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 4l9 7v9H3z"/></svg>',
   navPlan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
@@ -394,6 +395,7 @@ function drawOverview() {
       <div class="hero-bar">
         ${S.viewer ? "<span></span>" : `<a class="circle-btn" href="#/" aria-label="Back to trips">${I.back}</a>`}
         <div class="right">
+          <button class="circle-btn" id="pdf" aria-label="Export PDF">${I.pdf}</button>
           ${editable() ? `<button class="circle-btn" id="editTrip" aria-label="Edit trip">${I.edit}</button><button class="chip-btn" id="share">${I.share} Share</button>` : ""}
         </div>
       </div>
@@ -571,6 +573,7 @@ function bindTrip() {
   const on = (id, fn) => { const el = $("#" + id); if (el) el.onclick = () => { if (!blockOffline()) fn(); }; };
   on("editTrip", () => tripForm(S.trip));
   on("share", shareSheet);
+  const pb = $("#pdf"); if (pb) pb.onclick = exportPdf;
   on("addFlight", () => flightForm(null));
   on("addStay", () => stayForm(null));
   on("editRem", remindersForm);
@@ -869,6 +872,53 @@ function shareSheet() {
       };
     }
   });
+}
+
+/* ---------- PDF export (prints a clean A4 landscape page; choose "Save as PDF") ---------- */
+function exportPdf() {
+  const t = S.trip, d = S.data, days = planDays(t, d.flights);
+  const tag = s => s === "booked" ? `<i class="p-tag ok">Booked</i>` : s === "pay" ? `<i class="p-tag due">Pay at place</i>` : "";
+  const fdate = s => s ? fmtD(s) : "";
+  const flights = [...d.flights].sort((a, b) => ((a.dep_date || "") + (a.dep_time || "")).localeCompare((b.dep_date || "") + (b.dep_time || "")));
+  const flightRows = flights.map(f => `<tr><td>${esc(f.label || "")}</td><td>${esc(f.flight_no || "")}</td>
+    <td><b>${esc(f.from_code || "")}</b> ${esc(f.from_name || "")}</td><td>${fdate(f.dep_date)} · ${esc(t12(f.dep_time))}</td>
+    <td><b>${esc(f.to_code || "")}</b> ${esc(f.to_name || "")}</td><td>${fdate(f.arr_date)} · ${esc(t12(f.arr_time))}</td><td>${esc(f.who || "")}</td></tr>`).join("");
+  const stayRows = d.stays.map(s => `<tr><td><b>${esc(s.name)}</b>${s.note ? `<div class="p-note">${esc(s.note)}</div>` : ""}</td><td>${esc(s.city || "")}</td>
+    <td>${s.check_in ? fmtD(s.check_in) : ""} – ${s.check_out ? fmtD(s.check_out) : ""}</td><td>${s.check_in && s.check_out ? diff(s.check_in, s.check_out) : ""}</td><td>${tag(s.status)}</td></tr>`).join("");
+  const partKey = p => p === "evening" ? "night" : p;
+  const itemHtml = it => `<div class="p-item ${it.done ? "done" : ""}"><span class="p-time">${esc(t12(it.time))}</span><span><b>${esc(it.title)}</b>${it.note ? `<span class="p-note">${esc(it.note)}</span>` : ""}${(it.status !== "none" || it.price != null) ? `<span class="p-meta">${tag(it.status)}${it.price != null ? ` ${money(it.price, it.price_cur)}` : ""}</span>` : ""}</span></div>`;
+  const flyItem = (f, label) => `<div class="p-item p-fly"><span class="p-time">✈</span><span><b>${label}${f.flight_no ? " · " + esc(f.flight_no) : ""}</b><span class="p-note">${esc(f.from_code || "")} ${esc(t12(f.dep_time))} → ${esc(f.to_code || "")} ${esc(t12(f.arr_time))}</span></span></div>`;
+  const planRows = days.map((day, i) => {
+    const items = d.items.filter(x => x.day === day).sort((a, b) => (a.time ? 0 : 1) - (b.time ? 0 : 1) || String(a.time || "").localeCompare(String(b.time || "")));
+    const land = landFlight(t, d.flights, days, day), home = homeFlight(t, d.flights, days, day);
+    const cell = key => {
+      let h = items.filter(x => partKey(x.part) === key).map(itemHtml).join("");
+      if (land && partOf(land.arr_time) === key) h = flyItem(land, "Flight in") + h;
+      if (home && partOf(home.dep_time) === key) h += flyItem(home, "Flight home");
+      return h;
+    };
+    const city = (d.stays.find(s => s.check_in && s.check_out && day >= s.check_in && day < s.check_out) || {}).city;
+    return `<tr><td class="p-day"><b>Day ${i + 1}</b><span>${fmtD(day)}</span>${city ? `<span class="p-city">${esc(city)}</span>` : ""}</td>${PARTS.map(([k]) => `<td>${cell(k)}</td>`).join("")}</tr>`;
+  }).join("");
+  const all = d.budget, tot = sums(all), paid = sums(all.filter(b => b.paid)), due = sums(all.filter(b => !b.paid));
+  const budgetRows = all.map(b => `<tr><td><b>${esc(b.name)}</b></td><td>${esc(b.note || "")}</td><td class="num">${b.amount == null ? "Amount TBC" : money(b.amount, b.cur)}</td><td>${b.paid ? `<i class="p-tag ok">Paid</i>` : `<i class="p-tag due">To pay</i>`}</td></tr>`).join("");
+  const v = themeVars(t.theme);
+  const html = `<div class="p-doc" style="--pt:${v["--theme"]};--pd:${v["--theme-strong-ink"]};--ps:${v["--theme-soft"]}">
+    <header class="p-head"><div><h1>${esc(t.title)}</h1><p>${esc(range(t.start_date, t.end_date))}${nights(t) ? ` · ${nights(t)} night${nights(t) > 1 ? "s" : ""}` : ""}${t.cities ? " · " + esc(t.cities) : ""}</p></div><span class="p-brand">Wander · ${fmtDM(today())}</span></header>
+    ${flights.length ? `<h2>Flights</h2><table class="p-t"><thead><tr><th>Flight</th><th>No.</th><th>From</th><th>Departs</th><th>To</th><th>Arrives</th><th>Who</th></tr></thead><tbody>${flightRows}</tbody></table>` : ""}
+    ${d.stays.length ? `<h2>Stays</h2><table class="p-t"><thead><tr><th>Place</th><th>City</th><th>Dates</th><th>Nights</th><th></th></tr></thead><tbody>${stayRows}</tbody></table>` : ""}
+    ${days.length ? `<h2>Day by day</h2><table class="p-t p-plan"><colgroup><col style="width:12%"><col style="width:29.33%"><col style="width:29.33%"><col style="width:29.33%"></colgroup><thead><tr><th>Day</th><th>Morning</th><th>Afternoon</th><th>Night</th></tr></thead><tbody>${planRows}</tbody></table>` : ""}
+    ${all.length ? `<h2>Budget <small>per person</small></h2><table class="p-t p-budget"><colgroup><col style="width:34%"><col style="width:32%"><col style="width:20%"><col style="width:14%"></colgroup><thead><tr><th>Item</th><th>Note</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${budgetRows}</tbody>
+      <tfoot><tr><td colspan="2"><b>Total</b></td><td class="num"><b>${sumText(tot)}</b>${tot.RM && tot.FX ? `<div class="p-note">≈ ${rm(Math.round(roughRM(tot)))} altogether (RM 1 = ${esc(t.cur_symbol)}${fmtN(Number(t.rate) || 1, 2)})</div>` : ""}</td><td></td></tr>
+      <tr><td colspan="2">Paid</td><td class="num">${sumText(paid)}</td><td></td></tr><tr><td colspan="2">To pay</td><td class="num">${sumText(due)}${due.tbc ? ` · ${due.tbc} TBC` : ""}</td><td></td></tr></tfoot></table>` : ""}
+  </div>`;
+  let box = $("#print"); if (!box) { box = document.createElement("div"); box.id = "print"; document.body.appendChild(box); }
+  box.innerHTML = html;
+  const old = document.title; document.title = `${t.title} trip`;
+  const done = () => { document.title = old; document.body.classList.remove("printing"); window.removeEventListener("afterprint", done); };
+  document.body.classList.add("printing");
+  window.addEventListener("afterprint", done);
+  setTimeout(() => { try { window.print(); } catch (e) { toast("Your browser can't print here. Open Wander in Safari and try again."); done(); } }, 50);
 }
 
 /* ---------- start ---------- */
