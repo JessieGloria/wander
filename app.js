@@ -395,7 +395,6 @@ function drawOverview() {
       <div class="hero-bar">
         ${S.viewer ? "<span></span>" : `<a class="circle-btn" href="#/" aria-label="Back to trips">${I.back}</a>`}
         <div class="right">
-          <button class="circle-btn" id="pdf" aria-label="Export PDF">${I.pdf}</button>
           ${editable() ? `<button class="circle-btn" id="editTrip" aria-label="Edit trip">${I.edit}</button><button class="chip-btn" id="share">${I.share} Share</button>` : ""}
         </div>
       </div>
@@ -573,7 +572,6 @@ function bindTrip() {
   const on = (id, fn) => { const el = $("#" + id); if (el) el.onclick = () => { if (!blockOffline()) fn(); }; };
   on("editTrip", () => tripForm(S.trip));
   on("share", shareSheet);
-  const pb = $("#pdf"); if (pb) pb.onclick = exportPdf;
   on("addFlight", () => flightForm(null));
   on("addStay", () => stayForm(null));
   on("editRem", remindersForm);
@@ -843,6 +841,11 @@ function shareSheet() {
           <div class="toggle-row"><div class="grow"><b>View-only link</b><span>For family. No login, no editing.</span></div>
             <button type="button" class="switch ${t.share_enabled ? "on" : ""}" id="sw" aria-label="View-only link" aria-pressed="${!!t.share_enabled}"><i></i></button></div>
           <button type="button" class="big-btn soft" id="copy" style="height:42px;border-radius:12px;font-size:13px;${t.share_enabled ? "" : "display:none"}">${I.copy} Copy link</button>
+        </div></div>
+      <div class="field" style="margin-top:6px"><span class="lab">PDF</span>
+        <div class="card" style="display:flex;flex-direction:column;gap:12px">
+          <div class="grow"><b>Trip as a PDF</b><span>Overview, flights, stays, day-by-day plan and budget.</span></div>
+          <button type="button" class="big-btn" id="pdfBtn" style="height:42px;border-radius:12px;font-size:13px">${I.pdf} Make PDF</button>
         </div></div>`,
     bind: w => {
       const invBtn = $("#invBtn", w);
@@ -866,6 +869,23 @@ function shareSheet() {
         try { S.trip = await db.set("wander_trips", t.id, { share_enabled: next }); cacheTrip(); }
         catch (e) { sw.classList.toggle("on", !next); $("#copy", w).style.display = !next ? "" : "none"; fail(e); }
       };
+      let pdfFile = null;
+      const pdfBtn = $("#pdfBtn", w), pdfName = `${S.trip.title} trip.pdf`.replace(/[\\/:*?"<>|]/g, "-");
+      const download = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(pdfFile); a.download = pdfName; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); };
+      const canShareFile = f => !!(navigator.canShare && navigator.share && navigator.canShare({ files: [f] }));
+      pdfBtn.onclick = async () => {
+        if (!pdfFile) {
+          pdfBtn.disabled = true; pdfBtn.lastChild.textContent = " Making PDF…";
+          try { const blob = await makeTripPdf(); pdfFile = new File([blob], pdfName, { type: "application/pdf" }); }
+          catch (e) { pdfBtn.disabled = false; pdfBtn.lastChild.textContent = " Make PDF"; return toast("Couldn't make the PDF. Try again."); }
+          pdfBtn.disabled = false;
+          if (canShareFile(pdfFile)) { pdfBtn.lastChild.textContent = " Share PDF"; toast("PDF ready. Tap Share PDF."); }
+          else { download(); pdfBtn.lastChild.textContent = " Download again"; toast("PDF downloaded"); }
+          return;
+        }
+        if (canShareFile(pdfFile)) { try { await navigator.share({ files: [pdfFile], title: S.trip.title }); } catch (e) { if (e.name !== "AbortError") download(); } }
+        else download();
+      };
       $("#copy", w).onclick = async () => {
         try { if (navigator.share) { await navigator.share({ title: t.title, url: link }); return; } } catch (e) { if (e.name === "AbortError") return; }
         try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch (e) { prompt("Copy this link", link); }
@@ -874,51 +894,175 @@ function shareSheet() {
   });
 }
 
-/* ---------- PDF export (prints a clean A4 landscape page; choose "Save as PDF") ---------- */
-function exportPdf() {
-  const t = S.trip, d = S.data, days = planDays(t, d.flights);
-  const tag = s => s === "booked" ? `<i class="p-tag ok">Booked</i>` : s === "pay" ? `<i class="p-tag due">Pay at place</i>` : "";
-  const fdate = s => s ? fmtD(s) : "";
-  const flights = [...d.flights].sort((a, b) => ((a.dep_date || "") + (a.dep_time || "")).localeCompare((b.dep_date || "") + (b.dep_time || "")));
-  const flightRows = flights.map(f => `<tr><td>${esc(f.label || "")}</td><td>${esc(f.flight_no || "")}</td>
-    <td><b>${esc(f.from_code || "")}</b> ${esc(f.from_name || "")}</td><td>${fdate(f.dep_date)} · ${esc(t12(f.dep_time))}</td>
-    <td><b>${esc(f.to_code || "")}</b> ${esc(f.to_name || "")}</td><td>${fdate(f.arr_date)} · ${esc(t12(f.arr_time))}</td><td>${esc(f.who || "")}</td></tr>`).join("");
-  const stayRows = d.stays.map(s => `<tr><td><b>${esc(s.name)}</b>${s.note ? `<div class="p-note">${esc(s.note)}</div>` : ""}</td><td>${esc(s.city || "")}</td>
-    <td>${s.check_in ? fmtD(s.check_in) : ""} – ${s.check_out ? fmtD(s.check_out) : ""}</td><td>${s.check_in && s.check_out ? diff(s.check_in, s.check_out) : ""}</td><td>${tag(s.status)}</td></tr>`).join("");
-  const partKey = p => p === "evening" ? "night" : p;
-  const itemHtml = it => `<div class="p-item ${it.done ? "done" : ""}"><span class="p-time">${esc(t12(it.time))}</span><span><b>${esc(it.title)}</b>${it.note ? `<span class="p-note">${esc(it.note)}</span>` : ""}${(it.status !== "none" || it.price != null) ? `<span class="p-meta">${tag(it.status)}${it.price != null ? ` ${money(it.price, it.price_cur)}` : ""}</span>` : ""}</span></div>`;
-  const flyItem = (f, label) => `<div class="p-item p-fly"><span class="p-time">✈</span><span><b>${label}${f.flight_no ? " · " + esc(f.flight_no) : ""}</b><span class="p-note">${esc(f.from_code || "")} ${esc(t12(f.dep_time))} → ${esc(f.to_code || "")} ${esc(t12(f.arr_time))}</span></span></div>`;
-  const planRows = days.map((day, i) => {
-    const items = d.items.filter(x => x.day === day).sort((a, b) => (a.time ? 0 : 1) - (b.time ? 0 : 1) || String(a.time || "").localeCompare(String(b.time || "")));
-    const land = landFlight(t, d.flights, days, day), home = homeFlight(t, d.flights, days, day);
-    const cell = key => {
-      let h = items.filter(x => partKey(x.part) === key).map(itemHtml).join("");
-      if (land && partOf(land.arr_time) === key) h = flyItem(land, "Flight in") + h;
-      if (home && partOf(home.dep_time) === key) h += flyItem(home, "Flight home");
-      return h;
+/* ---------- PDF: drawn on canvas pages, saved as a real PDF file (works in the iPhone home-screen app) ---------- */
+async function makeTripPdf() {
+  const t = S.trip, d = S.data, days = planDays(t, d.flights), v = themeVars(t.theme);
+  const C = { ink: "#2B2340", muted: "#6B6378", soft: "#8A8296", line: "#E3D6DC", head: v["--theme-soft"], deep: v["--theme-strong-ink"], accent: v["--theme"], cellBg: "#FBF6F2" };
+  try { await Promise.all(["400", "500", "600", "700"].map(w => document.fonts.load(`${w} 12px Poppins`))); } catch (e) {}
+  const SC = 3, W = 842, H = 595, M = 28, IW = W - 2 * M;
+  const pages = []; let ctx, y;
+  const newPage = () => { const cv = document.createElement("canvas"); cv.width = W * SC; cv.height = H * SC; ctx = cv.getContext("2d"); ctx.scale(SC, SC); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.textBaseline = "top"; pages.push(cv); y = M; };
+  const font = (w, s) => `${w} ${s}px Poppins, -apple-system, "Helvetica Neue", sans-serif`;
+  const wrap = (text, f, maxW) => {
+    ctx.font = f; const out = [];
+    String(text ?? "").split("\n").forEach(par => {
+      let line = "";
+      par.split(/(\s+)/).forEach(tok => {
+        const tryL = line + tok;
+        if (ctx.measureText(tryL).width <= maxW || !line.trim()) {
+          if (ctx.measureText(tryL).width > maxW && !line.trim()) { // one very long word: break by letters
+            let part = ""; for (const ch of tok) { if (ctx.measureText(part + ch).width > maxW && part) { out.push(part); part = ""; } part += ch; } line = part;
+          } else line = tryL;
+        } else { out.push(line.trimEnd()); line = tok.trimStart(); }
+      });
+      out.push(line.trimEnd());
+    });
+    return out;
+  };
+  // A block lays itself out to a width and returns { h, draw(x, y) }.
+  const T = (text, o = {}) => ({ text, w: o.w || 400, s: o.s || 8, c: o.c || C.ink, strike: o.strike, lh: o.lh || 1.4, align: o.align });
+  function lay(blocks, width) {
+    const ops = []; let h = 0;
+    blocks.forEach((b, i) => {
+      if (!b) return;
+      if (b.gap) { h += b.gap; return; }
+      if (b.item) {
+        const inner = lay(b.item, width - 40), y0 = h;
+        ops.push({ y: y0, draw: (x, yy) => { textAt(b.time || "", x, yy, font(400, 7.5), C.deep); inner.draw(x + 40, yy); } });
+        h += Math.max(inner.h, 10) + (b.sep ? 4 : 0);
+        if (b.sep) { const yl = h - 2; ops.push({ y: yl, draw: (x, yy) => { ctx.strokeStyle = C.line; ctx.lineWidth = .5; ctx.setLineDash([1.5, 1.5]); ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(x + width, yy); ctx.stroke(); ctx.setLineDash([]); } }); }
+        return;
+      }
+      if (b.pills) {
+        const y0 = h;
+        ops.push({ y: y0, draw: (x, yy) => {
+          let cx = x;
+          b.pills.forEach(p => { ctx.font = font(400, 6.5); const pw = ctx.measureText(p.text).width + 8; ctx.fillStyle = p.bg; roundRect(cx, yy + .5, pw, 9, 4.5); ctx.fill(); textAt(p.text, cx + 4, yy + 1.6, font(400, 6.5), p.fg); cx += pw + 4; });
+          if (b.after) textAt(b.after, cx, yy + 1, font(400, 7.5), C.ink);
+        } });
+        h += 11; return;
+      }
+      const f = font(b.w, b.s), lines = wrap(b.text, f, width), lh = b.s * b.lh, y0 = h;
+      ops.push({ y: y0, draw: (x, yy) => lines.forEach((ln, k) => {
+        const tx = b.align === "right" ? x + width - (ctx.font = f, ctx.measureText(ln).width) : x;
+        textAt(ln, tx, yy + k * lh, f, b.c);
+        if (b.strike) { ctx.font = f; const lw = ctx.measureText(ln).width; ctx.strokeStyle = b.c; ctx.lineWidth = .6; ctx.beginPath(); ctx.moveTo(tx, yy + k * lh + b.s * .62); ctx.lineTo(tx + lw, yy + k * lh + b.s * .62); ctx.stroke(); }
+      }) });
+      h += lines.length * lh;
+    });
+    return { h, draw: (x, yy) => ops.forEach(o => o.draw(x, yy + o.y)) };
+  }
+  function textAt(s, x, yy, f, c) { ctx.font = f; ctx.fillStyle = c; ctx.fillText(s, x, yy); }
+  function roundRect(x, yy, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, yy); ctx.arcTo(x + w, yy, x + w, yy + h, r); ctx.arcTo(x + w, yy + h, x, yy + h, r); ctx.arcTo(x, yy + h, x, yy, r); ctx.arcTo(x, yy, x + w, yy, r); ctx.closePath(); }
+  const P = 5;
+  function heading(text, sub) {
+    if (y + 60 > H - M) newPage();
+    y += 8; textAt(text, M, y, font(600, 11), C.deep);
+    if (sub) { ctx.font = font(600, 11); textAt(sub, M + ctx.measureText(text).width + 6, y + 3, font(400, 8), C.soft); }
+    y += 18;
+  }
+  function table(cols, rows, foot = []) {
+    const ws = cols.map(c => c.w * IW), xs = []; ws.reduce((a, w, i) => (xs[i] = a, a + w), M);
+    const head = () => {
+      const hh = 16; ctx.fillStyle = C.head; ctx.fillRect(M, y, IW, hh);
+      cols.forEach((c, i) => { textAt(c.label, xs[i] + P, y + 4.5, font(500, 7.5), C.ink); });
+      grid(y, hh); y += hh;
     };
-    const city = (d.stays.find(s => s.check_in && s.check_out && day >= s.check_in && day < s.check_out) || {}).city;
-    return `<tr><td class="p-day"><b>Day ${i + 1}</b><span>${fmtD(day)}</span>${city ? `<span class="p-city">${esc(city)}</span>` : ""}</td>${PARTS.map(([k]) => `<td>${cell(k)}</td>`).join("")}</tr>`;
-  }).join("");
-  const all = d.budget, tot = sums(all), paid = sums(all.filter(b => b.paid)), due = sums(all.filter(b => !b.paid));
-  const budgetRows = all.map(b => `<tr><td><b>${esc(b.name)}</b></td><td>${esc(b.note || "")}</td><td class="num">${b.amount == null ? "Amount TBC" : money(b.amount, b.cur)}</td><td>${b.paid ? `<i class="p-tag ok">Paid</i>` : `<i class="p-tag due">To pay</i>`}</td></tr>`).join("");
-  const v = themeVars(t.theme);
-  const html = `<div class="p-doc" style="--pt:${v["--theme"]};--pd:${v["--theme-strong-ink"]};--ps:${v["--theme-soft"]}">
-    <header class="p-head"><div><h1>${esc(t.title)}</h1><p>${esc(range(t.start_date, t.end_date))}${nights(t) ? ` · ${nights(t)} night${nights(t) > 1 ? "s" : ""}` : ""}${t.cities ? " · " + esc(t.cities) : ""}</p></div><span class="p-brand">Wander · ${fmtDM(today())}</span></header>
-    ${flights.length ? `<h2>Flights</h2><table class="p-t"><thead><tr><th>Flight</th><th>No.</th><th>From</th><th>Departs</th><th>To</th><th>Arrives</th><th>Who</th></tr></thead><tbody>${flightRows}</tbody></table>` : ""}
-    ${d.stays.length ? `<h2>Stays</h2><table class="p-t"><thead><tr><th>Place</th><th>City</th><th>Dates</th><th>Nights</th><th></th></tr></thead><tbody>${stayRows}</tbody></table>` : ""}
-    ${days.length ? `<h2>Day by day</h2><table class="p-t p-plan"><colgroup><col style="width:12%"><col style="width:29.33%"><col style="width:29.33%"><col style="width:29.33%"></colgroup><thead><tr><th>Day</th><th>Morning</th><th>Afternoon</th><th>Night</th></tr></thead><tbody>${planRows}</tbody></table>` : ""}
-    ${all.length ? `<h2>Budget <small>per person</small></h2><table class="p-t p-budget"><colgroup><col style="width:34%"><col style="width:32%"><col style="width:20%"><col style="width:14%"></colgroup><thead><tr><th>Item</th><th>Note</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${budgetRows}</tbody>
-      <tfoot><tr><td colspan="2"><b>Total</b></td><td class="num"><b>${sumText(tot)}</b>${tot.RM && tot.FX ? `<div class="p-note">≈ ${rm(Math.round(roughRM(tot)))} altogether (RM 1 = ${esc(t.cur_symbol)}${fmtN(Number(t.rate) || 1, 2)})</div>` : ""}</td><td></td></tr>
-      <tr><td colspan="2">Paid</td><td class="num">${sumText(paid)}</td><td></td></tr><tr><td colspan="2">To pay</td><td class="num">${sumText(due)}${due.tbc ? ` · ${due.tbc} TBC` : ""}</td><td></td></tr></tfoot></table>` : ""}
-  </div>`;
-  let box = $("#print"); if (!box) { box = document.createElement("div"); box.id = "print"; document.body.appendChild(box); }
-  box.innerHTML = html;
-  const old = document.title; document.title = `${t.title} trip`;
-  const done = () => { document.title = old; document.body.classList.remove("printing"); window.removeEventListener("afterprint", done); };
-  document.body.classList.add("printing");
-  window.addEventListener("afterprint", done);
-  setTimeout(() => { try { window.print(); } catch (e) { toast("Your browser can't print here. Open Wander in Safari and try again."); done(); } }, 50);
+    const grid = (yy, hh) => { ctx.strokeStyle = C.line; ctx.lineWidth = .5; ctx.strokeRect(M, yy, IW, hh); xs.slice(1).forEach(x => { ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(x, yy + hh); ctx.stroke(); }); };
+    head();
+    [...rows.map(r => ({ r })), ...foot.map(r => ({ r, foot: true }))].forEach(({ r, foot: isFoot }) => {
+      const laid = r.map((cell, i) => lay(cell.blocks || cell, ws[i] - 2 * P));
+      const rh = Math.max(14, ...laid.map(l => l.h)) + 2 * P;
+      if (y + rh > H - M) { newPage(); head(); }
+      r.forEach((cell, i) => { const bg = isFoot ? C.cellBg : cell.bg; if (bg) { ctx.fillStyle = bg; ctx.fillRect(xs[i], y, ws[i], rh); } });
+      grid(y, rh);
+      laid.forEach((l, i) => l.draw(xs[i] + P, y + P));
+      y += rh;
+    });
+  }
+  const pill = s => s === "booked" ? { text: "Booked", bg: "#D7F0E1", fg: "#1F6B47" } : s === "pay" ? { text: "Pay at place", bg: "#FBEBCB", fg: "#8A5300" } : null;
+  const f12 = s => s ? t12(s) : "";
+
+  newPage();
+  // header
+  textAt(t.title, M, y, font(700, 20), C.ink);
+  textAt(`Wander · ${fmtDM(today())}`, W - M - (ctx.font = font(400, 7.5), ctx.measureText(`Wander · ${fmtDM(today())}`).width), y + 14, font(400, 7.5), C.soft);
+  y += 27;
+  textAt(`${range(t.start_date, t.end_date)}${nights(t) ? ` · ${nights(t)} night${nights(t) > 1 ? "s" : ""}` : ""}${t.cities ? " · " + t.cities : ""}`, M, y, font(400, 9), C.muted);
+  y += 15; ctx.fillStyle = C.accent; ctx.fillRect(M, y, IW, 2.5); y += 6;
+
+  const flights = [...d.flights].sort((a, b) => ((a.dep_date || "") + (a.dep_time || "")).localeCompare((b.dep_date || "") + (b.dep_time || "")));
+  if (flights.length) {
+    heading("Flights");
+    table([{ w: .15, label: "Flight" }, { w: .09, label: "No." }, { w: .17, label: "From" }, { w: .15, label: "Departs" }, { w: .17, label: "To" }, { w: .15, label: "Arrives" }, { w: .12, label: "Who" }],
+      flights.map(f => [[T(f.label || "")], [T(f.flight_no || "")], [T(f.from_code || "", { w: 500 }), f.from_name ? T(f.from_name, { s: 7, c: C.muted }) : null],
+        [T(`${f.dep_date ? fmtD(f.dep_date) : ""}${f.dep_time ? " · " + f12(f.dep_time) : ""}`)], [T(f.to_code || "", { w: 500 }), f.to_name ? T(f.to_name, { s: 7, c: C.muted }) : null],
+        [T(`${f.arr_date ? fmtD(f.arr_date) : ""}${f.arr_time ? " · " + f12(f.arr_time) : ""}`)], [T(f.who || "")]]));
+  }
+  if (d.stays.length) {
+    heading("Stays");
+    table([{ w: .34, label: "Place" }, { w: .16, label: "City" }, { w: .26, label: "Dates" }, { w: .1, label: "Nights" }, { w: .14, label: "" }],
+      d.stays.map(s => [[T(s.name, { w: 500 }), s.note ? T(s.note, { s: 7, c: C.muted }) : null], [T(s.city || "")],
+        [T(`${s.check_in ? fmtD(s.check_in) : ""} – ${s.check_out ? fmtD(s.check_out) : ""}`)], [T(s.check_in && s.check_out ? String(diff(s.check_in, s.check_out)) : "")],
+        [pill(s.status) ? { pills: [pill(s.status)] } : null]]));
+  }
+  if (days.length) {
+    heading("Day by day");
+    const partKey = p => p === "evening" ? "night" : p;
+    const itemB = (it, sep) => ({ time: f12(it.time), sep, item: [T(it.title, { w: 500, s: 8, strike: it.done, c: it.done ? C.soft : C.ink }), it.note ? T(it.note, { s: 7, c: C.muted }) : null,
+      (it.status !== "none" || it.price != null) ? { pills: pill(it.status) ? [pill(it.status)] : [], after: it.price != null ? money(it.price, it.price_cur) : "" } : null] });
+    const flyB = (f, label, sep) => ({ time: "✈", sep, item: [T(`${label}${f.flight_no ? " · " + f.flight_no : ""}`, { w: 500, c: C.deep }), T(`${f.from_code || ""} ${f12(f.dep_time)} → ${f.to_code || ""} ${f12(f.arr_time)}`, { s: 7, c: C.muted })] });
+    table([{ w: .12, label: "Day" }, { w: .2933, label: "Morning" }, { w: .2933, label: "Afternoon" }, { w: .2934, label: "Night" }],
+      days.map((day, i) => {
+        const items = d.items.filter(x => x.day === day).sort((a, b) => (a.time ? 0 : 1) - (b.time ? 0 : 1) || String(a.time || "").localeCompare(String(b.time || "")));
+        const land = landFlight(t, d.flights, days, day), home = homeFlight(t, d.flights, days, day);
+        const city = (d.stays.find(s => s.check_in && s.check_out && day >= s.check_in && day < s.check_out) || {}).city;
+        const cell = key => {
+          const list = [];
+          if (land && partOf(land.arr_time) === key) list.push(["fly", land, "Flight in"]);
+          items.filter(x => partKey(x.part) === key).forEach(it => list.push(["it", it]));
+          if (home && partOf(home.dep_time) === key) list.push(["fly", home, "Flight home"]);
+          return list.map((e, k) => e[0] === "fly" ? flyB(e[1], e[2], k < list.length - 1) : itemB(e[1], k < list.length - 1));
+        };
+        return [{ bg: C.cellBg, blocks: [T(`Day ${i + 1}`, { w: 600, s: 9 }), T(fmtD(day), { s: 7.5, c: C.muted }), city ? T(city, { s: 7.5, c: C.deep }) : null] }, cell("morning"), cell("afternoon"), cell("night")];
+      }));
+  }
+  const all = d.budget;
+  if (all.length) {
+    heading("Budget", "per person");
+    const tot = sums(all), paid = sums(all.filter(b => b.paid)), due = sums(all.filter(b => !b.paid));
+    const st = b => ({ pills: [b.paid ? { text: "Paid", bg: "#D7F0E1", fg: "#1F6B47" } : { text: "To pay", bg: "#FBEBCB", fg: "#8A5300" }] });
+    table([{ w: .34, label: "Item" }, { w: .32, label: "Note" }, { w: .2, label: "Amount" }, { w: .14, label: "Status" }],
+      all.map(b => [[T(b.name, { w: 500 })], [T(b.note || "", { c: C.muted })], [T(b.amount == null ? "Amount TBC" : money(b.amount, b.cur), { align: "right", c: b.amount == null ? C.muted : C.ink })], [st(b)]]),
+      [[[T("Total", { w: 600 })], [], [T(sumText(tot), { w: 600, align: "right" }), tot.RM && tot.FX ? T(`≈ ${rm(Math.round(roughRM(tot)))} altogether`, { s: 7, c: C.muted, align: "right" }) : null], []],
+       [[T("Paid")], [], [T(sumText(paid), { align: "right" })], []],
+       [[T("To pay")], [], [T(sumText(due) + (due.tbc ? ` · ${due.tbc} TBC` : ""), { align: "right" })], []]]);
+  }
+  return jpegPdf(pages, W, H);
+}
+// Wrap each page picture in a minimal PDF (one JPEG image per A4 page).
+async function jpegPdf(canvases, W, H) {
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const push = p => { const b = typeof p === "string" ? enc.encode(p) : p; parts.push(b); len += b.length; };
+  const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); body.forEach(push); push("\nendobj\n"); };
+  const jpgs = await Promise.all(canvases.map(cv => new Promise(r => cv.toBlob(b => b.arrayBuffer().then(a => r(new Uint8Array(a))), "image/jpeg", .9))));
+  const n = canvases.length, kids = [];
+  for (let i = 0; i < n; i++) kids.push(`${3 + i * 3} 0 R`);
+  push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  obj(1, ["<< /Type /Catalog /Pages 2 0 R >>"]);
+  obj(2, [`<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${n} >>`]);
+  jpgs.forEach((jpg, i) => {
+    const p = 3 + i * 3, c = p + 1, im = p + 2, cv = canvases[i];
+    const content = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    obj(p, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${c} 0 R >>`]);
+    obj(c, [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`]);
+    obj(im, [`<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, "\nendstream"]);
+  });
+  const total = 3 + n * 3, xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let i = 1; i < total; i++) push(`${String(offs[i]).padStart(10, "0")} 00000 n \n`);
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: "application/pdf" });
 }
 
 /* ---------- start ---------- */
